@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">拾记</string>
+    <string name="app_slogan">自动拾起每一笔</string>
+    <string name="notification_listener_label">拾记 · 账单监听</string>
+    <string name="accessibility_label">拾记 · 支付识屏</string>
+    <string name="accessibility_summary">读取支付完成页面的文字，补记没有通知的转账与余额支付</string>
+    <string name="accessibility_desc">仅在被授权的支付类应用中读取当前屏幕的可见文字，用于在支付完成后自动记账；不会读取聊天内容以外的其它应用，也不会截屏或上传图片。</string>
+</resources>
