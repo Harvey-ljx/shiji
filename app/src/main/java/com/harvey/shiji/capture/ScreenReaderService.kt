@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -85,8 +86,7 @@ class ScreenReaderService : AccessibilityService() {
         // 某些自绘页面的活动窗口根节点几乎为空，但事件节点仍暴露当前区域的文字。
         e.source?.takeIf { it.packageName?.toString() == pkg }?.let { sourceNode ->
             val eventText = runCatching { collectText(sourceNode) }.getOrDefault("")
-            if (eventText.length >= 8 &&
-                (ScreenGate.looksLikePayment(eventText) || ScreenGate.looksLikePaymentLoose(eventText))) {
+            if (eventText.length >= 8 && matchesNodeLayout(sourceNode, eventText, pkg)) {
                 submitText(pkg, eventText)
             }
         }
@@ -126,7 +126,8 @@ class ScreenReaderService : AccessibilityService() {
             return
         }
 
-        submitText(pkg, text)
+        if (matchesNodeLayout(root, text, pkg)) submitText(pkg, text)
+        else if (allowOcr && ScreenGate.looksLikePayment(text, pkg)) captureWithOcr(pkg)
     }
 
     private fun captureWithOcr(pkg: String) {
@@ -155,10 +156,15 @@ class ScreenReaderService : AccessibilityService() {
                     .addOnSuccessListener { resultText ->
                         if (rootInActiveWindow?.packageName?.toString() == pkg) {
                             val text = resultText.text.take(MAX_CHARS)
-                            if (OCR_RESULT.containsMatchIn(text) && OCR_MONEY.containsMatchIn(text)) {
+                            val lines = resultText.textBlocks.flatMap { it.lines }.mapNotNull { line ->
+                                line.boundingBox?.let { box ->
+                                    ScreenGate.ImageLine(line.text, box.centerX(), box.centerY())
+                                }
+                            }
+                            if (ScreenGate.looksLikeResultImage(text, pkg, lines, bitmap.width, bitmap.height)) {
                                 submitText(pkg, text)
                             } else {
-                                diagnose(pkg, "本机识图完成，但未发现支付结果（${text.length} 字）")
+                                diagnose(pkg, "本机识图完成，但未匹配已知交易结果页（${text.length} 字）")
                             }
                         }
                     }
@@ -220,6 +226,28 @@ class ScreenReaderService : AccessibilityService() {
         return sb.toString()
     }
 
+    private fun matchesNodeLayout(root: AccessibilityNodeInfo, text: String, pkg: String): Boolean {
+        if (!ScreenGate.looksLikePayment(text, pkg)) return false
+        val lines = mutableListOf<ScreenGate.ImageLine>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited++ < MAX_NODES) {
+            val node = queue.removeFirst()
+            val value = node.text?.toString()?.trim().orEmpty().ifEmpty {
+                node.contentDescription?.toString()?.trim().orEmpty()
+            }
+            if (value.isNotEmpty() && value.length <= 80) {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                if (!bounds.isEmpty) lines.add(ScreenGate.ImageLine(value, bounds.centerX(), bounds.centerY()))
+            }
+            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+        }
+        val display = resources.displayMetrics
+        return ScreenGate.looksLikeResultImage(text, pkg, lines, display.widthPixels, display.heightPixels)
+    }
+
     /**
      * 单条文本上限放到 120 字：商户名带分店后缀（如「星巴克咖啡（国贸店）三层」）时，
      * 原来的 48 字上限会把它整条丢掉，导致「缺商户 → 进待确认」。
@@ -244,8 +272,6 @@ class ScreenReaderService : AccessibilityService() {
 
     companion object {
         private const val TAG = "ShijiScreen"
-        private val OCR_RESULT = Regex("""支付成功|付款成功|交易成功|转账成功|收款成功|支付完成|付款完成|已支付|已收款""")
-        private val OCR_MONEY = Regex("""(?:¥|￥)\s*[0-9]|[0-9]{1,6}(?:\.[0-9]{1,2})?\s*元""")
 
         /** 同一包名 300ms 内只安排一轮抓取，避免 CONTENT_CHANGED 事件风暴。 */
         private const val SCHEDULE_GAP_MS = 300L

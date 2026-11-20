@@ -171,10 +171,47 @@ class ParserTest {
 
     @Test
     fun screenGate() {
-        assertTrue(com.harvey.shiji.parse.ScreenGate.looksLikePayment("支付成功 ¥66.00 收款方 星巴克"))
-        assertTrue(com.harvey.shiji.parse.ScreenGate.looksLikePayment("转账成功 已存入对方零钱 200.00"))
-        assertTrue(!com.harvey.shiji.parse.ScreenGate.looksLikePayment("今天午饭 66 元 一起吃吗"))
-        assertTrue(!com.harvey.shiji.parse.ScreenGate.looksLikePayment("账单列表 本月共 12 笔"))
+        val gate = com.harvey.shiji.parse.ScreenGate::looksLikePayment
+        val wechat = "com.tencent.mm"
+        val alipay = "com.eg.android.AlipayGphone"
+        assertTrue(gate("支付成功 ¥66.00 收款方 星巴克", wechat))
+        assertTrue(gate("转账成功 已存入对方零钱 200.00", wechat))
+        assertTrue(gate("发出红包 ¥100.00 已发出", wechat))
+        assertTrue(gate("微信转账 ¥200.00 已收款", wechat))
+        assertTrue(gate("支付成功 ¥19.00 北山连锁店", alipay))
+        assertTrue(gate("支付成功 ¥39.90", "com.unionpay"))
+        assertTrue(gate("支付成功 ¥41.90 查看订单", "com.jingdong.app.mall"))
+        assertTrue(gate("转账成功 ¥200.00 交易流水号", "cmb.pb"))
+        assertTrue(!gate("今天午饭 66 元 一起吃吗", wechat))
+        assertTrue(!gate("账单列表 本月共 12 笔", wechat))
+        assertTrue(!gate("商品价格 ¥66.00 立即支付", wechat))
+        assertTrue(!gate("转账金额 ¥200.00 确认转账", wechat))
+        assertTrue(!gate("微信转账 ¥200.00 待确认收款", wechat))
+        assertTrue(!gate("支付成功，请返回商店继续选购", wechat))
+        assertTrue(!gate("优惠券已到账 100 元", wechat))
+        assertTrue(gate("支付成功 ¥39.90", "com.sdu.didi.psnger"))
+        assertTrue(!gate("订单已完成 ¥39.90", "com.sankuai.meituan"))
+        assertTrue(!gate("转账已提交 ¥200.00", "cmb.pb"))
+        assertTrue(!gate("支付成功 ¥39.90", "com.unknown.app"))
+    }
+
+    @Test
+    fun screenImageLayout() {
+        val gate = com.harvey.shiji.parse.ScreenGate
+        val pkg = "com.tencent.mm"
+        val text = "支付成功 ¥66.00 收款方 星巴克"
+        assertTrue(gate.looksLikeResultImage(text, pkg, listOf(
+            com.harvey.shiji.parse.ScreenGate.ImageLine("支付成功", 540, 500),
+            com.harvey.shiji.parse.ScreenGate.ImageLine("¥66.00", 540, 700)
+        ), 1080, 2400))
+        assertTrue(!gate.looksLikeResultImage(text, pkg, listOf(
+            com.harvey.shiji.parse.ScreenGate.ImageLine("支付成功", 160, 1500),
+            com.harvey.shiji.parse.ScreenGate.ImageLine("¥66.00", 170, 1700)
+        ), 1080, 2400))
+        assertTrue(!gate.looksLikeResultImage(text, pkg, listOf(
+            com.harvey.shiji.parse.ScreenGate.ImageLine("支付成功", 540, 500),
+            com.harvey.shiji.parse.ScreenGate.ImageLine("¥66.00", 540, 1700)
+        ), 1080, 2400))
     }
 
     @Test

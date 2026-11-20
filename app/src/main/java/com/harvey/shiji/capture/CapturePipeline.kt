@@ -70,13 +70,9 @@ object CapturePipeline {
     ): Outcome {
         if (!Settings.autoCapture) return skip(raw, pkg, source, "自动记账已关闭")
         if (raw.isBlank() || raw.length < 6) return skip(raw, pkg, source, "文本过短（不足 6 字）")
-        var screenLoose = false
         if (source == Source.SCREEN) {
-            when {
-                ScreenGate.looksLikePayment(raw) -> Unit
-                ScreenGate.looksLikePaymentLoose(raw) -> screenLoose = true
-                else -> return skip(raw, pkg, source, "屏幕内容不含支付结果（未命中支付成功/转账等字样）")
-            }
+            if (!ScreenGate.looksLikePayment(raw, pkg))
+                return skip(raw, pkg, source, "屏幕内容缺少已完成交易及金额")
         }
 
         val key = source.name + "|" + (pkg ?: "") + "|" + raw
@@ -126,10 +122,9 @@ object CapturePipeline {
             type = TxType.EXPENSE
         }
 
-        // 识屏文案噪声更多：强命中折价后判断，弱命中一律压到待确认
+        // 识屏文案噪声更多，降低置信度后再判断。
         val confidence = when {
             source != Source.SCREEN -> parsed.confidence
-            screenLoose -> (parsed.confidence * 0.6f).coerceAtMost(0.55f)
             else -> (parsed.confidence * 0.92f).coerceAtMost(0.9f)
         }
 
