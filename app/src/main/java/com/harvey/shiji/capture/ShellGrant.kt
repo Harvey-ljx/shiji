@@ -37,7 +37,7 @@ object ShellGrant {
 
     // ------------------------------------------------------------ 基础状态
 
-    fun isShizukuInstalled(ctx: Context): Boolean = runCatching {
+    fun isShizukuInstalled(ctx: Context): Boolean = isShizukuRunning() || runCatching {
         ctx.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
         true
     }.getOrDefault(false)
@@ -210,7 +210,7 @@ object ShellGrant {
 
     /** 开机 / 启动时静默重试；未开启自动恢复或 Shizuku 不在线时直接跳过。 */
     fun applyQuietly(ctx: Context) {
-        if (!Settings.autoGrant || !Settings.screenCapture) return
+        if (!Settings.autoGrant || !Settings.autoCapture || !Settings.screenCapture) return
         if (!isShizukuRunning()) return
         Thread {
             runCatching { applyAll(ctx) }

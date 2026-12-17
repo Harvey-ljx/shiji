@@ -223,7 +223,7 @@ private fun EntryBody(e: CaptureLog.Entry) {
             color = Shiji.colors.ink2
         )
 
-        if (e.text.isNotBlank()) {
+        if (e.text.isNotBlank() && e.text != e.reason) {
             Spacer(Modifier.height(8.dp))
             SelectionContainer {
                 Text(

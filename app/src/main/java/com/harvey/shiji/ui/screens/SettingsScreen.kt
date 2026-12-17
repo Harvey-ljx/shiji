@@ -1,6 +1,7 @@
 package com.harvey.shiji.ui.screens
 
 import android.content.Intent
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,9 +33,8 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,11 +52,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.harvey.shiji.BuildConfig
 import com.harvey.shiji.MainActivity
-import com.harvey.shiji.capture.AlarmScheduler
 import com.harvey.shiji.capture.KeepAliveService
 import com.harvey.shiji.capture.AiClassifier
 import com.harvey.shiji.capture.Permissions
@@ -82,6 +81,7 @@ import com.harvey.shiji.ui.StatusDot
 import com.harvey.shiji.ui.SwitchRow
 import com.harvey.shiji.ui.Tag
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -89,27 +89,30 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
-    onOpenDiagnostics: () -> Unit = {}
+    onOpenDiagnostics: () -> Unit = {},
+    onOpenHistory: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val rev = Store.revision
-    var resumeTick by remember { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, e ->
-            if (e == Lifecycle.Event.ON_RESUME) resumeTick++
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
-    }
-    var smsGranted by remember { mutableStateOf(Permissions.hasSms(ctx)) }
+    var health by remember { mutableStateOf(Permissions.health(ctx)) }
+    val smsGranted = health.sms
     val smsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted -> smsGranted = granted }
+    ) { health = Permissions.health(ctx) }
 
-    val health = remember(resumeTick, smsGranted, Settings.keepAlive, Settings.aiReady, Settings.autoCapture) {
-        Permissions.health(ctx).copy(sms = smsGranted)
+    // 仅在设置页处于前台时回读，区分系统授权、服务连接和应用内的开关。
+    LaunchedEffect(lifecycleOwner, Settings.autoCapture, Settings.screenCapture, Settings.keepAlive, Settings.lastGrantAt) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                health = Permissions.health(ctx)
+                delay(3_000L)
+            }
+        }
     }
+    val notificationOn = Settings.autoCapture && health.notificationAccess && health.notificationConnected
+    val screenOn = Settings.autoCapture && Settings.screenCapture && health.screenAccess && health.screenConnected
+    var showBudget by remember { mutableStateOf(false) }
     var showAi by remember { mutableStateOf(false) }
     var showClear by remember { mutableStateOf(false) }
     var showAdb by remember { mutableStateOf(false) }
@@ -128,7 +131,7 @@ fun SettingsScreen(
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
                     Backup.exportJson().also { json ->
-                        ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                        requireNotNull(ctx.contentResolver.openOutputStream(uri)).use { out ->
                             out.write(json.toByteArray(Charsets.UTF_8))
                         }
                     }
@@ -149,7 +152,7 @@ fun SettingsScreen(
                     ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                 }.getOrNull()
             }
-            val summary = text?.let { Backup.peek(it) }
+            val summary = withContext(Dispatchers.IO) { text?.let { Backup.peek(it) } }
             if (text == null || summary == null) {
                 Toast.makeText(ctx, "无法读取该备份文件", Toast.LENGTH_SHORT).show()
             } else {
@@ -205,6 +208,8 @@ fun SettingsScreen(
                     Column(Modifier.weight(1f)) {
                         Text(
                             when {
+                                !Settings.autoCapture -> "自动记账已暂停"
+                                notificationOn && screenOn -> "通知与识屏已连接"
                                 health.score >= 85 -> "自动记账状态良好"
                                 health.score >= 55 -> "还能更稳一点"
                                 else -> "权限不完整，可能漏记"
@@ -215,11 +220,12 @@ fun SettingsScreen(
                         Spacer(Modifier.height(3.dp))
                         Muted(
                             when {
-                                health.notificationAccess && health.screenAccess ->
-                                    "通知 + 识屏双通道已开启，漏记概率最低"
-                                health.notificationAccess -> "已可读取支付通知；开启识屏可补记无通知场景"
-                                health.screenAccess -> "识屏已开启；建议同时开启通知使用权"
-                                else -> "缺少通知使用权与识屏权限，无法自动识别"
+                                !Settings.autoCapture -> "可继续手动记账，或分享交易文字到拾记"
+                                notificationOn && screenOn -> "已连接两个识别服务，可在识别诊断查看最近结果"
+                                notificationOn -> "已连接通知服务，可开启识屏补记无通知的交易"
+                                screenOn -> "已连接支付识屏，通知服务尚未连接"
+                                health.notificationAccess || health.screenAccess -> "权限已授予，检查下方通道开关和连接状态"
+                                else -> "可开启通知使用权或支付识屏来识别交易"
                             },
                             maxLines = 2
                         )
@@ -240,22 +246,31 @@ fun SettingsScreen(
                 }
                 SettingRow(
                     "通知使用权",
-                    if (health.notificationAccess) "已开启，可读取微信 / 支付宝 / 银行通知" else "必需。未开启时无法自动记账",
+                    when {
+                        !health.notificationAccess -> "读取微信、支付宝和银行的交易通知"
+                        !Settings.autoCapture -> "已授权，自动记账已暂停"
+                        !notificationOn -> "已授权，系统尚未连接通知服务"
+                        else -> "监听服务已连接，可接收交易通知"
+                    },
                     glyph = "通",
-                    trailing = { StatusDot(health.notificationAccess, if (health.notificationAccess) "已开启" else "去开启") },
+                    trailing = { StatusDot(notificationOn, if (notificationOn) "已连接" else if (health.notificationAccess) "已授权" else "去开启") },
                     onClick = { Permissions.openNotificationAccess(ctx) }
                 )
                 SettingRow(
                     "支付识屏（无障碍）",
-                    if (health.screenAccess) "已开启，可读取支付完成页面的文字"
-                    else "可选。用于补记没有通知的转账 / 余额支付",
+                    when {
+                        !health.screenAccess -> "补记没有通知的支付和转账"
+                        !Settings.autoCapture || !Settings.screenCapture -> "已授权，当前已暂停识屏"
+                        !screenOn -> "已授权，系统尚未连接识屏服务"
+                        else -> "识屏服务已连接，可检查支付结果"
+                    },
                     glyph = "屏",
-                    trailing = { StatusDot(health.screenAccess, if (health.screenAccess) "已开启" else "去开启") },
+                    trailing = { StatusDot(screenOn, if (screenOn) "已连接" else if (health.screenAccess) "已授权" else "去开启") },
                     onClick = { ScreenAccess.openSettings(ctx) }
                 )
                 SwitchRow(
                     "支付完成自动识屏",
-                    "文字读不到时自动在本机截图识字；图片不保存、不上传",
+                    "解锁时检查支持的应用，匹配结果后保留交易文字",
                     glyph = "识",
                     checked = Settings.screenCapture,
                     onCheckedChange = { on ->
@@ -263,6 +278,15 @@ fun SettingsScreen(
                         if (on && !health.screenAccess) ScreenAccess.openSettings(ctx)
                     }
                 )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    SwitchRow(
+                        "本机截图识字",
+                        "识屏文字不足时临时截图，可能含非支付内容。图片不保存、不上传",
+                        glyph = "图",
+                        checked = Settings.localOcr,
+                        onCheckedChange = Settings::updateLocalOcr
+                    )
+                }
                 SettingRow(
                     "短信读取",
                     "可选。银行 App 关闭通知时用短信兜底",
@@ -275,10 +299,17 @@ fun SettingsScreen(
                 )
                 SettingRow(
                     "电池优化白名单",
-                    if (health.batteryFree) "已加入，系统不会冻结后台" else "建议加入，减少后台被冻结导致的漏记",
+                    if (health.batteryFree) "已加入，仍受系统和厂商的后台限制" else "建议加入，减少后台被冻结导致的漏记",
                     glyph = "电",
                     trailing = { StatusDot(health.batteryFree, if (health.batteryFree) "已加入" else "去设置") },
                     onClick = { Permissions.requestIgnoreBattery(ctx) }
+                )
+                SettingRow(
+                    "后台运行状态",
+                    "${health.background} · 待机分组 ${health.standby}",
+                    glyph = "态",
+                    trailing = { Text("详情", style = MaterialTheme.typography.labelLarge, color = Shiji.colors.brand) },
+                    onClick = { Permissions.openAppDetails(ctx) }
                 )
                 SettingRow(
                     "自启动管理",
@@ -290,14 +321,19 @@ fun SettingsScreen(
                 Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(Shiji.colors.line))
                 SwitchRow(
                     "常驻通知",
-                    "显示一条低优先级通知，进一步降低被回收概率",
+                    when {
+                        !Settings.keepAlive -> "开启前台服务，减少被系统回收的机会"
+                        !Settings.autoCapture -> "自动记账已暂停"
+                        !health.keepAliveOn -> "已打开开关，前台服务尚未运行"
+                        !health.postNotifications -> "服务运行中，通知显示权限未开启"
+                        else -> "前台服务运行中，系统仍可能限制后台"
+                    },
                     glyph = "驻",
                     checked = Settings.keepAlive,
                     onCheckedChange = { on ->
                         Settings.updateKeepAlive(on)
-                        if (on) {
+                        if (on && Settings.autoCapture) {
                             KeepAliveService.start(ctx)
-                            AlarmScheduler.schedule(ctx)
                         } else {
                             KeepAliveService.stop(ctx)
                         }
@@ -321,7 +357,10 @@ fun SettingsScreen(
                     "关闭后仍可手动记账、接收分享文本",
                     glyph = "记",
                     checked = Settings.autoCapture,
-                    onCheckedChange = { Settings.updateAutoCapture(it) }
+                    onCheckedChange = { on ->
+                        Settings.updateAutoCapture(on)
+                        if (on) KeepAliveService.start(ctx) else KeepAliveService.stop(ctx)
+                    }
                 )
             }
         }
@@ -335,7 +374,8 @@ fun SettingsScreen(
                 scope.launch {
                     val r = withContext(Dispatchers.IO) { ShellGrant.applyAll(ctx) }
                     grantBusy = false
-                    grantMsg = r.fold({ "已通过 Shizuku 完成授权" }, { "失败：${it.message}" })
+                    health = Permissions.health(ctx)
+                    grantMsg = r.fold({ "已执行配置，请查看上方连接和后台状态" }, { "失败：${it.message}" })
                     Toast.makeText(ctx, grantMsg, Toast.LENGTH_LONG).show()
                 }
             }
@@ -371,7 +411,7 @@ fun SettingsScreen(
                 )
                 SettingRow(
                     "查看 ADB 命令",
-                    "没有 Shizuku 时，粘到电脑终端执行，效果一致",
+                    "可在电脑上手动配置，执行后返回此页核对状态",
                     glyph = "命",
                     trailing = { Text("查看", style = MaterialTheme.typography.labelLarge, color = Shiji.colors.brand) },
                     onClick = { showAdb = true }
@@ -485,8 +525,8 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "命中金额 + 交易动词 + 商户词库 → 本地直接入账；缺少分类 / 商户 / 金额，或置信度低于阈值 → " +
-                        "先写入待确认，再调用云端模型补全；模型不可用时保持待确认，不影响已有账本。",
+                    "命中金额 + 交易动词 + 商户词库 → 本地直接入账；金额明确但缺少分类或商户，或置信度低于阈值 → " +
+                        "先写入待确认。开启云端补全后，仅将相关交易文字发往已配置的服务。金额存疑时需要手动核对。",
                     style = MaterialTheme.typography.bodySmall,
                     color = Shiji.colors.ink3
                 )
@@ -498,6 +538,14 @@ fun SettingsScreen(
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                     SectionTitle("数据")
                 }
+                SettingRow(
+                    "月度预算",
+                    if (Settings.monthlyBudgetOn) "每月 ${Fmt.money(Settings.budgetCents)}，在首页查看使用进度"
+                    else "未开启，可设置每月支出预算",
+                    glyph = "预",
+                    trailing = { Text("设置", style = MaterialTheme.typography.labelLarge, color = Shiji.colors.brand) },
+                    onClick = { showBudget = true }
+                )
                 SettingRow(
                     "识别诊断",
                     "看看每条通知和识屏读到了什么、卡在哪一步",
@@ -513,7 +561,7 @@ fun SettingsScreen(
                 )
                 SettingRow(
                     "备份为文件（JSON）",
-                    "完整备份账户、流水、订阅与预算，可跨设备恢复",
+                    "备份账户、流水、留痕、订阅与预算，可跨设备恢复",
                     glyph = "备",
                     trailing = { Text("备份", style = MaterialTheme.typography.labelLarge, color = Shiji.colors.brand) },
                     onClick = {
@@ -529,7 +577,7 @@ fun SettingsScreen(
                 )
                 SettingRow(
                     "导出 CSV",
-                    "导出全部记录，可用 Excel / Numbers 打开",
+                    "包含已入账和待确认记录，按状态区分",
                     glyph = "出",
                     trailing = { Text("导出", style = MaterialTheme.typography.labelLarge, color = Shiji.colors.brand) },
                     onClick = {
@@ -548,8 +596,16 @@ fun SettingsScreen(
                     }
                 )
                 SettingRow(
+                    "记录留痕",
+                    "查看已删除或已忽略的账单和操作历史",
+                    glyph = "痕",
+                    glyphColor = Shiji.colors.brand,
+                    trailing = { Text("查看", style = MaterialTheme.typography.labelLarge, color = Shiji.colors.brand) },
+                    onClick = onOpenHistory
+                )
+                SettingRow(
                     "清空全部记录",
-                    "仅删除记录，账户与订阅保留",
+                    "永久删除账单、留痕和诊断，保留账户与订阅",
                     glyph = "清",
                     glyphColor = Shiji.colors.income,
                     trailing = { Text("清空", style = MaterialTheme.typography.labelLarge, color = Shiji.colors.income) },
@@ -561,7 +617,7 @@ fun SettingsScreen(
         item {
             SoftCard(padding = 0.dp) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    SectionTitle("已覆盖场景")
+                    SectionTitle("支持的识别场景")
                 }
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     CoverageRow("支付渠道", listOf("微信支付", "支付宝", "云闪付", "银行卡", "京东", "美团", "淘宝", "拼多多", "滴滴", "抖音", "Apple"))
@@ -615,7 +671,7 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "命令会把本应用追加进无障碍与通知使用权列表，不会覆盖其它服务；重复执行无副作用。\nWindows 可直接运行 dist/tools/shiji-adb-auth.bat。",
+                        "命令用于配置通知使用权、支付识屏、电池白名单及后台运行。仅在你希望启用这些权限时执行，执行后请核对上方状态。",
                         style = MaterialTheme.typography.bodySmall,
                         color = Shiji.colors.ink3
                     )
@@ -633,6 +689,7 @@ fun SettingsScreen(
         )
     }
 
+    if (showBudget) BudgetDialog { showBudget = false }
     if (showAi) AiConfigDialog(onDismiss = { showAi = false })
 
     val summary = pendingSummary
@@ -657,7 +714,7 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "「覆盖恢复」会先清空当前全部账户与流水；「合并导入」按时间+金额+商户去重，保留现有数据。",
+                        "「覆盖恢复」会替换当前账户、流水及留痕；「合并导入」会跳过重复记录，保留现有数据。",
                         style = MaterialTheme.typography.bodySmall,
                         color = Shiji.colors.ink3
                     )
@@ -709,7 +766,7 @@ fun SettingsScreen(
 
     if (showClear) ConfirmDialog(
         title = "清空全部记录？",
-        body = "将删除所有收支、转账与待确认记录，账户余额随之归零。该操作不可撤销。",
+        body = "将永久删除所有流水、待确认记录、留痕和识别诊断。账户余额按初始余额重新计算。该操作不可撤销。",
         confirm = "清空",
         onConfirm = { Repo.clearAll(); showClear = false },
         onDismiss = { showClear = false }
@@ -730,6 +787,48 @@ private fun CoverageRow(title: String, items: List<String>) {
             items.forEach { Tag(it, Shiji.colors.ink2) }
         }
     }
+}
+
+@Composable
+private fun BudgetDialog(onDismiss: () -> Unit) {
+    var value by remember {
+        mutableStateOf(Settings.budgetCents.takeIf { it > 0 }?.let {
+            java.math.BigDecimal.valueOf(it, 2).stripTrailingZeros().toPlainString()
+        }.orEmpty())
+    }
+    val cents = value.toBigDecimalOrNull()?.movePointRight(2)?.toLong() ?: 0L
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Shiji.colors.surface,
+        title = { Text("月度预算", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("按自然月统计已入账支出，转账和还款不计入预算。",
+                    style = MaterialTheme.typography.bodyMedium, color = Shiji.colors.ink2)
+                LedgerField(
+                    value,
+                    { next ->
+                        if (next.matches(Regex("""[0-9]{0,9}(?:\.[0-9]{0,2})?"""))) value = next
+                    },
+                    "预算金额（元）",
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal
+                )
+                if (Settings.monthlyBudgetOn) {
+                    TextButton(onClick = {
+                        Settings.updateBudget(Settings.budgetCents, false)
+                        onDismiss()
+                    }) { Text("关闭预算", color = Shiji.colors.ink2) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = cents > 0L, onClick = {
+                Settings.updateBudget(cents)
+                onDismiss()
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -824,8 +923,8 @@ private fun AiConfigDialog(onDismiss: () -> Unit) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "调用时机：仅当规则引擎缺少金额 / 商户 / 分类，或置信度低于阈值时，" +
-                        "才把脱敏后的文本发送给该端点。",
+                    "已开启且缺少商户、分类或置信度偏低时，" +
+                        "会将相关交易文字发送给该端点。可在设置中开启敏感信息遮盖。",
                     style = MaterialTheme.typography.bodySmall,
                     color = Shiji.colors.ink3
                 )

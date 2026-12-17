@@ -85,7 +85,7 @@ fun InboxScreen(onBack: () -> Unit, onEdit: (Long) -> Unit) {
                         color = Shiji.colors.ink3
                     )
                 }
-                if (pending.isNotEmpty()) {
+                if (pending.isNotEmpty() && pending.none { it.missingTransferAccount }) {
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(12.dp))
@@ -225,11 +225,14 @@ private fun PendingCard(txn: Txn, onEdit: () -> Unit) {
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
-                        ) { Repo.setStatus(txn.id, Txn.STATUS_BOOKED) }
+                        ) {
+                            if (txn.missingTransferAccount) onEdit()
+                            else Repo.setStatus(txn.id, Txn.STATUS_BOOKED)
+                        }
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Text(
-                        "确认入账",
+                        if (txn.missingTransferAccount) "选账户" else "确认入账",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = Shiji.colors.brand
                     )
@@ -237,7 +240,7 @@ private fun PendingCard(txn: Txn, onEdit: () -> Unit) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "点按卡片可修改金额、分类与商户",
+                if (txn.missingTransferAccount) "请先选择转出和转入账户" else "点按卡片可修改金额、分类与商户",
                 style = MaterialTheme.typography.labelSmall,
                 color = Shiji.colors.ink3
             )

@@ -51,7 +51,8 @@ object Notifier {
         )
     }
 
-    fun postCapture(ctx: Context, txn: Txn, pending: Boolean) {
+    fun postCapture(ctx: Context, txn: Txn) {
+        val pending = txn.status == Txn.STATUS_PENDING
         if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return
         ensureChannels(ctx)
         val title = if (pending) "有一笔待确认" else "已自动记账"
@@ -59,7 +60,7 @@ object Notifier {
         val body = buildString {
             append(amount)
             if (txn.merchant.isNotBlank()) append(" · ").append(txn.merchant)
-            if (pending) append("  · 点按补全分类")
+            if (pending) append("  · 点按核对账单")
         }
         val n = NotificationCompat.Builder(ctx, CH_CAPTURE)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)

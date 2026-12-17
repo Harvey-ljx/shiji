@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import com.harvey.shiji.data.CatAgg
 import com.harvey.shiji.data.CatKind
 import com.harvey.shiji.data.Cats
+import com.harvey.shiji.data.Channel
+import com.harvey.shiji.data.ChannelAgg
 import com.harvey.shiji.data.DayAgg
 import com.harvey.shiji.data.Fmt
 import com.harvey.shiji.data.Repo
@@ -71,9 +73,7 @@ fun StatsScreen() {
 
     val range = remember(monthTs) { Fmt.monthRange(monthTs) }
     val txns = remember(rev, monthTs) { Repo.txns(range.first, range.second) }
-    val scoped = remember(txns, kindIndex) {
-        txns.filter { if (kind == CatKind.EXPENSE) it.type.isExpenseSide else it.type.isIncomeSide }
-    }
+    val scoped = remember(txns, kind) { txns.filter { it.countsToward(kind) } }
     val total = scoped.sumOf { it.amountCents }
     val cats = remember(scoped) {
         scoped.groupBy { it.categoryKey }
@@ -88,12 +88,16 @@ fun StatsScreen() {
             DayAgg(Fmt.toMillis(start.plusDays(d - 1L)), map[d]?.sumOf { it.amountCents } ?: 0L)
         }
     }
-    val channels = remember(rev, monthTs) { Repo.byChannel(range.first, range.second) }
+    val channels = remember(scoped) {
+        scoped.groupBy { Channel.of(it.channel) }
+            .map { (channel, list) -> ChannelAgg(channel, list.sumOf { it.amountCents }, list.size) }
+            .sortedByDescending { it.cents }
+    }
     val lastRange = remember(monthTs) {
         val prev = Fmt.addMonths(monthTs, -1)
         Fmt.monthRange(prev)
     }
-    val lastTotal = remember(rev, monthTs) {
+    val lastTotal = remember(rev, monthTs, kind) {
         if (kind == CatKind.EXPENSE) Repo.expenseCents(lastRange.first, lastRange.second)
         else Repo.incomeCents(lastRange.first, lastRange.second)
     }
@@ -186,7 +190,7 @@ fun StatsScreen() {
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                "${agg.cents * 100 / total}%",
+                                Fmt.sharePercent(agg.cents, total),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Shiji.colors.ink3
                             )
@@ -259,7 +263,7 @@ fun StatsScreen() {
                 if (cats.isEmpty()) {
                     Muted("暂无数据")
                 } else {
-                    cats.take(9).forEachIndexed { i, agg ->
+                    cats.forEach { agg ->
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -305,7 +309,7 @@ fun StatsScreen() {
             SoftCard {
                 SectionTitle("渠道分布")
                 Spacer(Modifier.height(4.dp))
-                Muted("按支付渠道统计本月支出")
+                Muted(if (kind == CatKind.EXPENSE) "按渠道统计本月支出" else "按渠道统计本月收入")
                 Spacer(Modifier.height(12.dp))
                 if (channels.isEmpty()) {
                     Muted("暂无数据")

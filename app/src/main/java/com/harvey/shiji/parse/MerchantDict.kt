@@ -150,6 +150,7 @@ object ChannelMap {
         if (pkg == null) return null
         val p = pkg.lowercase()
         return when {
+            ScreenGate.isBank(pkg) -> com.harvey.shiji.data.Channel.BANK
             p == "com.tencent.mm" -> com.harvey.shiji.data.Channel.WECHAT
             p.contains("alipay") -> com.harvey.shiji.data.Channel.ALIPAY
             p.contains("unionpay") || p.contains("95516") -> com.harvey.shiji.data.Channel.UNIONPAY

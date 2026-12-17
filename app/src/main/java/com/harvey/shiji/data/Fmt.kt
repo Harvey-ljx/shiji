@@ -20,6 +20,15 @@ object Fmt {
         return (if (neg) "-" else "") + (if (symbol) "¥$body" else body)
     }
 
+    fun sharePercent(part: Long, total: Long): String {
+        if (part <= 0L || total <= 0L) return "0%"
+        if (part == total) return "100%"
+        val pct = part.toDouble() / total * 100.0
+        if (pct < 0.1) return "<0.1%"
+        if (pct > 99.9) return ">99.9%"
+        return String.format(Locale.CHINA, "%.1f", pct).removeSuffix(".0") + "%"
+    }
+
     fun moneyShort(cents: Long): String {
         val yuan = cents / 100.0
         return when {

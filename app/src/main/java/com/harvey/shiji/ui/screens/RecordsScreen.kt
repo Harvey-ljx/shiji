@@ -45,6 +45,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.harvey.shiji.data.CatKind
 import com.harvey.shiji.data.Fmt
 import com.harvey.shiji.data.Repo
 import com.harvey.shiji.data.Store
@@ -79,7 +80,7 @@ fun RecordsScreen(
         else -> null
     }
     val list = remember(rev, monthTs, filter, query) {
-        Repo.txns(range.first, range.second, typeFilter, query, includePending = filter == 0 && query.isBlank())
+        Repo.txns(range.first, range.second, typeFilter, query, includePending = filter == 0)
     }
     val expense = remember(rev, monthTs) { Repo.expenseCents(range.first, range.second) }
     val income = remember(rev, monthTs) { Repo.incomeCents(range.first, range.second) }
@@ -178,7 +179,7 @@ fun RecordsScreen(
         if (grouped.isEmpty()) {
             EmptyBox(
                 if (query.isNotBlank()) "没有匹配的记录" else "这个月还没有记录",
-                if (query.isNotBlank()) "换个关键词，或清空搜索" else "下拉通知栏完成一笔支付后会自动出现在这里"
+                if (query.isNotBlank()) "换个关键词，或清空搜索" else "可以点下方的加号记一笔，或切换月份查看其他记录"
             )
         } else {
             LazyColumn(
@@ -192,7 +193,7 @@ fun RecordsScreen(
                     items(rows, key = { it.id }) { t ->
                         TxnRow(
                             txn = t,
-                            accountLabel = accounts[t.accountId]?.name.orEmpty(),
+                            accountLabel = t.accountLabel(accounts),
                             onClick = { onEdit(t.id) }
                         )
                     }
@@ -204,8 +205,8 @@ fun RecordsScreen(
 
 @Composable
 private fun DayHeader(date: LocalDate, rows: List<Txn>) {
-    val expense = rows.filter { it.type.isExpenseSide }.sumOf { it.amountCents }
-    val income = rows.filter { it.type.isIncomeSide }.sumOf { it.amountCents }
+    val expense = rows.filter { it.countsToward(CatKind.EXPENSE) }.sumOf { it.amountCents }
+    val income = rows.filter { it.countsToward(CatKind.INCOME) }.sumOf { it.amountCents }
     val ts = Fmt.toMillis(date)
     Row(
         Modifier

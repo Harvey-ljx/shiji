@@ -27,6 +27,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.harvey.shiji.capture.Permissions
+import com.harvey.shiji.capture.ScreenAccess
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,16 +72,25 @@ fun HomeScreen(
     onAddWithCat: (String?) -> Unit,
     onEdit: (Long) -> Unit
 ) {
+    val ctx = LocalContext.current
+    var hasAccess by remember { mutableStateOf(true) }
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    LifecycleResumeEffect(ctx, Settings.autoCapture, Settings.screenCapture) {
+        today = LocalDate.now()
+        hasAccess = Permissions.hasNotificationAccess(ctx) || Permissions.hasSms(ctx) ||
+            (Settings.screenCapture && ScreenAccess.isEnabled(ctx))
+        onPauseOrDispose { }
+    }
     val rev = Store.revision
     val balances = remember(rev) { Repo.balances() }
     val net = balances.sumOf { if (it.isCredit) -it.owedCents else it.balanceCents }
-    val month = remember { Fmt.monthRange(System.currentTimeMillis()) }
-    val expense = remember(rev) { Repo.expenseCents(month.first, month.second) }
-    val income = remember(rev) { Repo.incomeCents(month.first, month.second) }
+    val month = remember(today) { Fmt.monthRange(System.currentTimeMillis()) }
+    val expense = remember(rev, month) { Repo.expenseCents(month.first, month.second) }
+    val income = remember(rev, month) { Repo.incomeCents(month.first, month.second) }
     val recent = remember(rev) { Repo.recent(6) }
     val pending = remember(rev) { Repo.pending() }
     val accounts = remember(rev) { Repo.accounts().associateBy { it.id } }
-    val todayExpense = remember(rev) {
+    val todayExpense = remember(rev, today) {
         val r = Fmt.todayRange()
         Repo.expenseCents(r.first, r.second)
     }
@@ -88,7 +104,6 @@ fun HomeScreen(
         in 18..22 -> "晚上好"
         else -> "夜深了"
     }
-    val today = LocalDate.now()
 
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding(),
@@ -108,7 +123,7 @@ fun HomeScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "$greeting，皓",
+                        greeting,
                         style = MaterialTheme.typography.headlineLarge,
                         color = Shiji.colors.ink
                     )
@@ -138,6 +153,23 @@ fun HomeScreen(
         }
 
         item { HeroCard(net, expense, income, todayExpense) }
+
+        if (Settings.autoCapture && !hasAccess) {
+            item {
+                SoftCard(color = Shiji.colors.brandSoft, bordered = false, onClick = onOpenSettings, padding = 14.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("设置自动记账", style = MaterialTheme.typography.titleMedium, color = Shiji.colors.ink)
+                            Spacer(Modifier.height(3.dp))
+                            Text("开启通知读取或支付页识别，也可以直接手动记账。",
+                                style = MaterialTheme.typography.bodySmall, color = Shiji.colors.ink2)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text("去设置", style = MaterialTheme.typography.labelLarge, color = Shiji.colors.brand)
+                    }
+                }
+            }
+        }
 
         if (pending.isNotEmpty()) {
             item {
@@ -215,7 +247,7 @@ fun HomeScreen(
                     recent.forEachIndexed { i, t ->
                         TxnRow(
                             txn = t,
-                            accountLabel = accounts[t.accountId]?.name.orEmpty(),
+                            accountLabel = t.accountLabel(accounts),
                             onClick = { onEdit(t.id) }
                         )
                         if (i != recent.lastIndex) DividerLine(inset = 68.dp)
@@ -225,7 +257,7 @@ fun HomeScreen(
             }
         }
 
-        item { InsightCard(expense, income) }
+        item { InsightCard(expense, income, month) }
 
         item {
             Row(
@@ -278,7 +310,7 @@ private fun HeroCard(net: Long, expense: Long, income: Long, todayExpense: Long)
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 ) {
                     Text(
-                        "${Fmt.monthShort(System.currentTimeMillis())}结余 ${Fmt.moneyShort(income - expense)}",
+                        "${Fmt.monthShort(System.currentTimeMillis())}结余 ${Fmt.money(income - expense)}",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                         color = Color.White.copy(alpha = 0.85f)
                     )
@@ -302,23 +334,24 @@ private fun HeroCard(net: Long, expense: Long, income: Long, todayExpense: Long)
             }
             if (Settings.monthlyBudgetOn && Settings.budgetCents > 0) {
                 Spacer(Modifier.height(16.dp))
-                val ratio = (expense.toFloat() / Settings.budgetCents).coerceIn(0f, 1f)
+                val ratio = expense.toFloat() / Settings.budgetCents
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "预算 ${Fmt.moneyShort(Settings.budgetCents)}",
+                        "预算 ${Fmt.money(Settings.budgetCents)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.7f)
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
-                        "已用 ${(ratio * 100).toInt()}%",
+                        if (expense > Settings.budgetCents) "超出 ${Fmt.money(expense - Settings.budgetCents)}"
+                            else "已用 ${(ratio * 100).toInt()}%",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (ratio > 0.9f) Color(0xFFFFD9D2) else Color.White.copy(alpha = 0.85f)
                     )
                 }
                 Spacer(Modifier.height(6.dp))
                 ProgressBar(
-                    ratio = ratio,
+                    ratio = ratio.coerceIn(0f, 1f),
                     color = if (ratio > 0.9f) Color(0xFFFFB4A4) else Shiji.colors.gold,
                     track = Color.White.copy(alpha = 0.18f),
                     height = 5.dp
@@ -349,15 +382,13 @@ private fun HeroStat(label: String, value: String, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun InsightCard(expense: Long, income: Long) {
+private fun InsightCard(expense: Long, income: Long, month: Pair<Long, Long>) {
     val rev = Store.revision
-    val byCat = remember(rev) {
-        val m = Fmt.monthRange(System.currentTimeMillis())
-        Repo.byCategory(m.first, m.second, com.harvey.shiji.data.CatKind.EXPENSE)
+    val byCat = remember(rev, month) {
+        Repo.byCategory(month.first, month.second, com.harvey.shiji.data.CatKind.EXPENSE)
     }
-    val monthCount = remember(rev) {
-        val m = Fmt.monthRange(System.currentTimeMillis())
-        Repo.countFor(m.first, m.second)
+    val monthCount = remember(rev, month) {
+        Repo.countFor(month.first, month.second)
     }
     if (byCat.isEmpty()) return
     val total = byCat.sumOf { it.cents }.coerceAtLeast(1)
@@ -386,7 +417,7 @@ private fun InsightCard(expense: Long, income: Long) {
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    "${agg.cents * 100 / total}%",
+                    Fmt.sharePercent(agg.cents, total),
                     style = MaterialTheme.typography.labelSmall,
                     color = Shiji.colors.ink3
                 )

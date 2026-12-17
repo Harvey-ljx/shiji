@@ -4,7 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 
-/** 交易类型。收支口径只认 [countsAsExpense] / [countsAsIncome]。 */
+/** 交易方向由 [TxType.isExpenseSide] 和 [TxType.isIncomeSide] 确定。 */
 enum class TxType(val label: String) {
     EXPENSE("支出"),
     INCOME("收入"),
@@ -115,12 +115,15 @@ enum class Channel(val label: String, val glyph: String, val color: Long, val da
 enum class Source(val label: String, val glyph: String) {
     NOTIFICATION("通知", "通"),
     SCREEN("识屏", "屏"),
+    OCR("本机识图", "图"),
     SMS("短信", "短"),
     SHARE("分享", "享"),
     MANUAL("手动", "手"),
     AI("AI 补全", "AI"),
     IMPORT("导入", "入"),
     SEED("示例", "示");
+
+    val isScreen: Boolean get() = this == SCREEN || this == OCR
 
     companion object {
         fun of(key: String?): Source = entries.firstOrNull { it.name == key } ?: MANUAL
@@ -173,10 +176,33 @@ data class Txn(
     val aiFilled: Boolean = false,
     val externalId: String? = null
 ) {
+    fun countsToward(kind: CatKind): Boolean = status == STATUS_BOOKED && when (kind) {
+        CatKind.EXPENSE -> type.isExpenseSide
+        CatKind.INCOME -> type.isIncomeSide
+    }
+
+    val movementLabel: String? get() = when (type) {
+        TxType.REPAYMENT -> "信用卡还款"
+        TxType.TRANSFER -> "账户互转"
+        else -> null
+    }
+
+    fun accountLabel(accounts: Map<Long, Account>): String {
+        val from = accounts[accountId]?.name.orEmpty()
+        if (movementLabel == null) return from
+        val to = toAccountId?.let { accounts[it]?.name }.orEmpty()
+        return listOf(from, to).filter { it.isNotBlank() }.joinToString(" → ")
+    }
+
+    val missingTransferAccount: Boolean get() =
+        (type == TxType.TRANSFER || type == TxType.REPAYMENT) &&
+            (accountId <= 0 || toAccountId == null || toAccountId <= 0 || toAccountId == accountId)
+
     companion object {
         const val STATUS_BOOKED = "BOOKED"
         const val STATUS_PENDING = "PENDING"
         const val STATUS_IGNORED = "IGNORED"
+        const val STATUS_DELETED = "DELETED"
     }
 }
 
@@ -191,6 +217,29 @@ data class Subscription(
     val active: Boolean = true,
     val note: String = ""
 )
+
+/** 只推算本地跟踪日期，不操作商户侧的扣款协议。 */
+object Renewals {
+    private val pattern = Regex("""自动续费|连续包[月季年]|订阅|(?<!手)续费|会员包[月季年]|包年服务""")
+    fun matches(text: String): Boolean = pattern.containsMatchIn(text)
+
+    fun next(txn: Txn): Subscription? {
+        if (txn.status != Txn.STATUS_BOOKED || txn.type != TxType.EXPENSE ||
+            txn.merchant.isBlank() || !matches(txn.rawText)) return null
+        val months = when {
+            Regex("包年|年费|年度|按年|每年").containsMatchIn(txn.rawText) -> 12L
+            Regex("包季|季费|季度|按季|每季").containsMatchIn(txn.rawText) -> 3L
+            else -> 1L
+        }
+        val now = java.time.Instant.ofEpochMilli(txn.ts).atZone(java.time.ZoneId.systemDefault())
+        val due = now.plusMonths(months)
+        return Subscription(
+            name = txn.merchant, amountCents = txn.amountCents, accountId = txn.accountId,
+            cycleDays = (due.toLocalDate().toEpochDay() - now.toLocalDate().toEpochDay()).toInt(),
+            nextTs = due.toInstant().toEpochMilli()
+        )
+    }
+}
 
 /** 全局刷新信号：任何写入后 bump()，界面以它作为查询 key。 */
 object Store {

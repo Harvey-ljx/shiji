@@ -28,23 +28,47 @@ class KeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!Settings.keepAlive || !Settings.autoCapture) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
-        runCatching {
+        val started = runCatching {
             ServiceCompat.startForeground(this, Notifier.SERVICE_ID, Notifier.serviceNotification(this), type)
-        }
+        }.isSuccess
+        running = started
         requestListenerRebind(this)
         AlarmScheduler.schedule(this)
+        if (!started) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15 限额到期后及时退出；系统绑定的通知与识屏服务独立工作。
+        running = false
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        running = false
+        super.onDestroy()
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
-        AlarmScheduler.schedule(this)
+        if (Settings.keepAlive && Settings.autoCapture) AlarmScheduler.schedule(this)
         super.onTaskRemoved(rootIntent)
     }
 
     companion object {
+        @Volatile var running = false
+            private set
+
         fun requestListenerRebind(ctx: Context) {
+            if (ListenerState.connected || !Settings.autoCapture || !Permissions.hasNotificationAccess(ctx)) return
             runCatching {
                 NotificationListenerService.requestRebind(
                     ComponentName(ctx.packageName, NotificationCaptureService::class.java.name)
@@ -54,7 +78,8 @@ class KeepAliveService : Service() {
 
         /** 从界面或开机广播启动；失败不抛出。 */
         fun start(ctx: Context) {
-            if (!Settings.keepAlive) return
+            if (!Settings.keepAlive || !Settings.autoCapture || running) return
+            AlarmScheduler.schedule(ctx)
             runCatching {
                 ContextCompat.startForegroundService(
                     ctx, Intent(ctx, KeepAliveService::class.java)

@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.harvey.shiji.data.TxType
 import com.harvey.shiji.ui.screens.AddEditScreen
+import com.harvey.shiji.ui.screens.ArchivedTxnHistoryScreen
 import com.harvey.shiji.ui.screens.AssetsScreen
 import com.harvey.shiji.ui.screens.DiagnosticsScreen
 import com.harvey.shiji.ui.screens.HomeScreen
@@ -32,12 +33,14 @@ sealed interface Overlay {
     data class Add(
         val id: Long? = null,
         val catKey: String? = null,
-        val type: TxType = TxType.EXPENSE
+        val type: TxType = TxType.EXPENSE,
+        val fromInbox: Boolean = false
     ) : Overlay
 
     data object Settings : Overlay
     data object Inbox : Overlay
     data object Diagnostics : Overlay
+    data object ArchivedHistory : Overlay
 }
 
 @Composable
@@ -52,14 +55,20 @@ fun AppRoot(
         when (requestedScreen) {
             "inbox" -> { overlay = Overlay.Inbox; onScreenConsumed() }
             "settings" -> { overlay = Overlay.Settings; onScreenConsumed() }
-            "records" -> { tab = Tab.RECORDS; onScreenConsumed() }
-            "home" -> { tab = Tab.HOME; onScreenConsumed() }
+            "records" -> { overlay = null; tab = Tab.RECORDS; onScreenConsumed() }
+            "home" -> { overlay = null; tab = Tab.HOME; onScreenConsumed() }
             null -> Unit
             else -> onScreenConsumed()
         }
     }
 
-    BackHandler(enabled = overlay != null) { overlay = null }
+    BackHandler(enabled = overlay != null) {
+        overlay = when (val old = overlay) {
+            Overlay.ArchivedHistory, Overlay.Diagnostics -> Overlay.Settings
+            is Overlay.Add -> if (old.fromInbox) Overlay.Inbox else null
+            else -> null
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Shiji.colors.bg)) {
         Box(Modifier.fillMaxSize()) {
@@ -106,16 +115,18 @@ fun AppRoot(
                     txnId = ov.id,
                     initialCat = ov.catKey,
                     initialType = ov.type,
-                    onClose = { overlay = null }
+                    onClose = { overlay = if (ov.fromInbox) Overlay.Inbox else null }
                 )
                 Overlay.Settings -> SettingsScreen(
                     onBack = { overlay = null },
-                    onOpenDiagnostics = { overlay = Overlay.Diagnostics }
+                    onOpenDiagnostics = { overlay = Overlay.Diagnostics },
+                    onOpenHistory = { overlay = Overlay.ArchivedHistory }
                 )
-                Overlay.Diagnostics -> DiagnosticsScreen(onBack = { overlay = null })
+                Overlay.ArchivedHistory -> ArchivedTxnHistoryScreen(onBack = { overlay = Overlay.Settings })
+                Overlay.Diagnostics -> DiagnosticsScreen(onBack = { overlay = Overlay.Settings })
                 Overlay.Inbox -> InboxScreen(
                     onBack = { overlay = null },
-                    onEdit = { id -> overlay = Overlay.Add(id = id) }
+                    onEdit = { id -> overlay = Overlay.Add(id = id, fromInbox = true) }
                 )
                 null -> Box(Modifier.fillMaxSize())
             }

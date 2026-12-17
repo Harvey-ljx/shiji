@@ -19,8 +19,8 @@ android {
         applicationId = "com.harvey.shiji"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.3.5"
+        versionCode = 14
+        versionName = "1.3.8"
         ndk {
             if (targetAbi != null) abiFilters += targetAbi
         }

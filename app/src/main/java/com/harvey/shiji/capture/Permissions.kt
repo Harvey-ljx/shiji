@@ -1,6 +1,8 @@
 package com.harvey.shiji.capture
 
 import android.Manifest
+import android.app.ActivityManager
+import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -99,17 +101,22 @@ object Permissions {
     data class Health(
         val notificationAccess: Boolean,
         val screenAccess: Boolean,
+        val notificationConnected: Boolean,
+        val screenConnected: Boolean,
         val postNotifications: Boolean,
         val batteryFree: Boolean,
         val sms: Boolean,
         val keepAliveOn: Boolean,
+        val standby: String,
+        val background: String,
         val aiReady: Boolean
     ) {
         val score: Int
             get() {
+                if (!Settings.autoCapture) return 0
                 var s = 0
-                if (notificationAccess) s += 40
-                if (screenAccess) s += 15
+                if (notificationAccess && notificationConnected) s += 30
+                if (screenAccess && screenConnected && Settings.screenCapture) s += 25
                 if (batteryFree) s += 20
                 if (sms) s += 10
                 if (keepAliveOn) s += 10
@@ -118,13 +125,39 @@ object Permissions {
             }
     }
 
+    private fun standby(ctx: Context): String {
+        if (Build.VERSION.SDK_INT < 28) return "当前系统不提供待机分组"
+        return runCatching {
+            when (ctx.getSystemService(UsageStatsManager::class.java).appStandbyBucket) {
+                UsageStatsManager.STANDBY_BUCKET_ACTIVE -> "活跃"
+                UsageStatsManager.STANDBY_BUCKET_WORKING_SET -> "工作集"
+                UsageStatsManager.STANDBY_BUCKET_FREQUENT -> "常用"
+                UsageStatsManager.STANDBY_BUCKET_RARE -> "较少使用"
+                UsageStatsManager.STANDBY_BUCKET_RESTRICTED -> "受限"
+                else -> "系统管理"
+            }
+        }.getOrDefault("未能读取")
+    }
+
+    private fun background(ctx: Context): String {
+        if (Build.VERSION.SDK_INT < 28) return "当前系统不提供后台状态"
+        return runCatching {
+            if (ctx.getSystemService(ActivityManager::class.java).isBackgroundRestricted)
+                "系统限制后台运行" else "未检测到系统后台限制"
+        }.getOrDefault("未能读取后台状态")
+    }
+
     fun health(ctx: Context) = Health(
         notificationAccess = hasNotificationAccess(ctx),
         screenAccess = ScreenAccess.isEnabled(ctx),
+        notificationConnected = ListenerState.connected,
+        screenConnected = ScreenReaderService.connected,
         postNotifications = hasPostNotifications(ctx),
         batteryFree = ignoringBatteryOptimizations(ctx),
         sms = hasSms(ctx),
-        keepAliveOn = Settings.keepAlive,
+        keepAliveOn = Settings.keepAlive && KeepAliveService.running,
+        standby = standby(ctx),
+        background = background(ctx),
         aiReady = Settings.aiReady
     )
 }

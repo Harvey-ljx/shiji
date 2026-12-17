@@ -68,10 +68,10 @@ import com.harvey.shiji.ui.Muted
 import com.harvey.shiji.ui.NavGlyph
 import com.harvey.shiji.ui.Shiji
 import java.time.LocalDate
-import kotlin.math.roundToLong
+
 
 private val typeOrder = listOf(
-    TxType.EXPENSE, TxType.INCOME, TxType.TRANSFER, TxType.REPAYMENT, TxType.REFUND, TxType.RED_PACKET_OUT
+    TxType.EXPENSE, TxType.INCOME, TxType.TRANSFER, TxType.REPAYMENT, TxType.REFUND, TxType.RED_PACKET_OUT, TxType.RED_PACKET_IN
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,16 +89,30 @@ fun AddEditScreen(
     var input by remember { mutableStateOf(existing?.let { centsToInput(it.amountCents) } ?: "") }
     var catKey by remember { mutableStateOf(existing?.categoryKey ?: initialCat ?: "food") }
     var accountId by remember { mutableLongStateOf(existing?.accountId ?: accounts.firstOrNull()?.id ?: 0L) }
-    var toAccountId by remember { mutableLongStateOf(existing?.toAccountId ?: accounts.getOrNull(1)?.id ?: 0L) }
+    var toAccountId by remember { mutableLongStateOf(existing?.toAccountId ?: if (existing != null) 0L else accounts.firstOrNull { it.id != accountId }?.id ?: 0L) }
     var merchant by remember { mutableStateOf(existing?.merchant ?: "") }
     var note by remember { mutableStateOf(existing?.note ?: "") }
     var ts by remember { mutableLongStateOf(existing?.ts ?: System.currentTimeMillis()) }
     var showDate by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    if (showHistory && existing != null) TxnHistoryDialog(existing.id) { showHistory = false }
 
     val isTransferType = type == TxType.TRANSFER || type == TxType.REPAYMENT
     val catKind = if (type.isIncomeSide || type == TxType.REFUND) CatKind.INCOME else CatKind.EXPENSE
     val cats = Cats.forKind(catKind)
     val cents = parseInput(input)
+    val sourceAccounts = if (isTransferType) accounts.filter { !it.type.isCredit } else accounts
+    val targetAccounts = accounts.filter { it.id != accountId && (type != TxType.REPAYMENT || it.type.isCredit) }
+    val accountHint = when {
+        sourceAccounts.isEmpty() -> "请先在资产页添加可转出的账户"
+        sourceAccounts.none { it.id == accountId } -> "请选择账户"
+        !isTransferType -> null
+        targetAccounts.isEmpty() && type == TxType.REPAYMENT -> "请先在资产页添加信用账户"
+        targetAccounts.isEmpty() -> "请先在资产页添加另一个账户"
+        targetAccounts.none { it.id == toAccountId } -> "请选择转入账户"
+        else -> null
+    }
+    val canSave = cents > 0 && accountHint == null
     val activeCat = if (!isTransferType && Cats.byKey(catKey).kind != catKind) cats.first().key else catKey
 
     Column(
@@ -134,6 +148,7 @@ fun AddEditScreen(
             )
             Spacer(Modifier.weight(1f))
             if (existing != null) {
+                TextButton(onClick = { showHistory = true }) { Text("记录留痕") }
                 Box(
                     Modifier
                         .size(36.dp)
@@ -180,7 +195,9 @@ fun AddEditScreen(
                     }
                     if (t == TxType.TRANSFER || t == TxType.REPAYMENT) {
                         accountId = accounts.firstOrNull { !it.type.isCredit }?.id ?: accountId
-                        toAccountId = accounts.firstOrNull { it.type.isCredit }?.id ?: toAccountId
+                        toAccountId = accounts.firstOrNull {
+                            it.id != accountId && (t != TxType.REPAYMENT || it.type.isCredit)
+                        }?.id ?: 0L
                     }
                 }
             }
@@ -240,25 +257,35 @@ fun AddEditScreen(
             }
 
             Text(
-                if (isTransferType) "转出账户" else "支付账户",
+                when {
+                    isTransferType -> "转出账户"
+                    type.isIncomeSide -> "收款账户"
+                    else -> "支付账户"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = Shiji.colors.ink3
             )
             Spacer(Modifier.height(7.dp))
             AccountChips(
-                accounts = if (isTransferType) accounts.filter { !it.type.isCredit } else accounts,
+                accounts = sourceAccounts,
                 selected = accountId
-            ) { accountId = it }
+            ) {
+                accountId = it
+                if (isTransferType && it == toAccountId) toAccountId = 0L
+            }
 
             if (isTransferType) {
                 Spacer(Modifier.height(12.dp))
                 Text("转入账户", style = MaterialTheme.typography.labelMedium, color = Shiji.colors.ink3)
                 Spacer(Modifier.height(7.dp))
                 AccountChips(
-                    accounts = if (type == TxType.REPAYMENT) accounts.filter { it.type.isCredit }
-                    else accounts.filter { it.id != accountId },
+                    accounts = targetAccounts,
                     selected = toAccountId
                 ) { toAccountId = it }
+            }
+            if (accountHint != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(accountHint, style = MaterialTheme.typography.bodySmall, color = Shiji.colors.gold)
             }
 
             Spacer(Modifier.height(14.dp))
@@ -351,11 +378,11 @@ fun AddEditScreen(
                             Brush.linearGradient(listOf(Shiji.colors.brand2, Shiji.colors.brand))
                         )
                         .clickable(
-                            enabled = cents > 0,
+                            enabled = canSave,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {
-                            if (cents <= 0) return@clickable
+                            if (!canSave) return@clickable
                             val target = if (isTransferType) toAccountId else accountId
                             val t = Txn(
                                 id = existing?.id ?: 0,
@@ -380,9 +407,13 @@ fun AddEditScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        if (existing == null) "保存" else "更新",
+                        when (existing?.status) {
+                            null -> "保存"
+                            Txn.STATUS_PENDING -> "确认入账"
+                            else -> "更新"
+                        },
                         style = MaterialTheme.typography.titleMedium,
-                        color = Color.White.copy(alpha = if (cents > 0) 1f else 0.5f)
+                        color = Color.White.copy(alpha = if (canSave) 1f else 0.5f)
                     )
                 }
             }
@@ -391,7 +422,7 @@ fun AddEditScreen(
 
     if (showDate) {
         val dpState = androidx.compose.material3.rememberDatePickerState(
-            initialSelectedDateMillis = ts
+            initialSelectedDateMillis = Fmt.date(ts).toEpochDay() * 86_400_000L
         )
         DatePickerDialog(
             onDismissRequest = { showDate = false },
@@ -401,7 +432,7 @@ fun AddEditScreen(
             confirmButton = {
                 TextButton(onClick = {
                     dpState.selectedDateMillis?.let { millis ->
-                        val d = Fmt.date(millis)
+                        val d = LocalDate.ofEpochDay(Math.floorDiv(millis, 86_400_000L))
                         val old = Fmt.ldt(ts)
                         ts = d.atTime(old.hour, old.minute)
                             .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -533,12 +564,12 @@ private fun centsToInput(cents: Long): String {
     if (cents <= 0) return ""
     val yuan = cents / 100
     val fen = cents % 100
-    return if (fen == 0L) "$yuan" else "$yuan.${"%02d".format(fen)}"
+    return if (fen == 0L) "$yuan" else "$yuan.${fen.toString().padStart(2, '0')}"
 }
 
 private fun parseInput(s: String): Long {
     if (s.isBlank() || s == ".") return 0
-    return (s.toDoubleOrNull() ?: 0.0).times(100).roundToLong()
+    return runCatching { s.toBigDecimal().movePointRight(2).longValueExact() }.getOrDefault(0L)
 }
 
 private fun applyKey(input: String, key: String): String = when (key) {

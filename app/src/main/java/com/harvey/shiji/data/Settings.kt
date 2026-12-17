@@ -22,6 +22,8 @@ object Settings {
         private set
     var screenCapture by mutableStateOf(true)
         private set
+    var localOcr by mutableStateOf(true)
+        private set
     var aiProvider by mutableStateOf("openai")
         private set
     var autoGrant by mutableStateOf(false)
@@ -44,9 +46,9 @@ object Settings {
         private set
     var maskSensitive by mutableStateOf(true)
         private set
-    var budgetCents by mutableStateOf(1200000L)
+    var budgetCents by mutableStateOf(0L)
         private set
-    var monthlyBudgetOn by mutableStateOf(true)
+    var monthlyBudgetOn by mutableStateOf(false)
         private set
     var lastCaptureAt by mutableStateOf(0L)
         private set
@@ -58,6 +60,7 @@ object Settings {
         keepAlive = sp.getBoolean("keep_alive", true)
         hideRecentTask = sp.getBoolean("hide_recent_task", true)
         screenCapture = sp.getBoolean("screen_capture", true)
+        localOcr = sp.getBoolean("local_ocr", true)
         aiProvider = sp.getString("ai_provider", "openai") ?: "openai"
         autoGrant = sp.getBoolean("auto_grant", false)
         lastGrantAt = sp.getLong("last_grant_at", 0L)
@@ -74,8 +77,8 @@ object Settings {
         }
         aiThreshold = sp.getFloat("ai_threshold", 0.78f)
         maskSensitive = sp.getBoolean("mask", true)
-        budgetCents = sp.getLong("budget", 1200000L)
-        monthlyBudgetOn = sp.getBoolean("budget_on", true)
+        budgetCents = sp.getLong("budget", 0L)
+        monthlyBudgetOn = budgetCents > 0L && sp.getBoolean("budget_on", true)
         lastCaptureAt = sp.getLong("last_capture", 0L)
     }
 
@@ -83,6 +86,7 @@ object Settings {
     fun updateKeepAlive(v: Boolean) { keepAlive = v; sp.edit().putBoolean("keep_alive", v).apply() }
     fun updateHideRecentTask(v: Boolean) { hideRecentTask = v; sp.edit().putBoolean("hide_recent_task", v).apply() }
     fun updateScreenCapture(v: Boolean) { screenCapture = v; sp.edit().putBoolean("screen_capture", v).apply() }
+    fun updateLocalOcr(v: Boolean) { localOcr = v; sp.edit().putBoolean("local_ocr", v).apply() }
     fun updateAiProvider(v: String) { aiProvider = v; sp.edit().putString("ai_provider", v).apply() }
     fun updateAutoGrant(v: Boolean) { autoGrant = v; sp.edit().putBoolean("auto_grant", v).apply() }
     fun touchGrant(ok: Boolean, msg: String) {
@@ -98,8 +102,11 @@ object Settings {
     fun updateAiKey(v: String) { aiKey = v; secrets.edit().putString("ai_key", v).apply() }
     fun updateAiThreshold(v: Float) { aiThreshold = v; sp.edit().putFloat("ai_threshold", v).apply() }
     fun updateMaskSensitive(v: Boolean) { maskSensitive = v; sp.edit().putBoolean("mask", v).apply() }
-    fun updateBudget(v: Long) { budgetCents = v; sp.edit().putLong("budget", v).apply() }
-    fun updateBudgetOn(v: Boolean) { monthlyBudgetOn = v; sp.edit().putBoolean("budget_on", v).apply() }
+    fun updateBudget(cents: Long, enabled: Boolean = true) {
+        budgetCents = cents.coerceAtLeast(0L)
+        monthlyBudgetOn = enabled && budgetCents > 0
+        sp.edit().putLong("budget", budgetCents).putBoolean("budget_on", monthlyBudgetOn).apply()
+    }
     fun touchCapture() {
         lastCaptureAt = System.currentTimeMillis()
         sp.edit().putLong("last_capture", lastCaptureAt).apply()

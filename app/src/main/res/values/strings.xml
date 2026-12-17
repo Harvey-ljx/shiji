@@ -4,6 +4,6 @@
     <string name="app_slogan">自动拾起每一笔</string>
     <string name="notification_listener_label">拾记 · 账单监听</string>
     <string name="accessibility_label">拾记 · 支付识屏</string>
-    <string name="accessibility_summary">读取支付完成页面的文字，补记没有通知的转账与余额支付</string>
-    <string name="accessibility_desc">仅在被授权的支付类应用中读取当前屏幕的可见文字，用于在支付完成后自动记账；不会读取聊天内容以外的其它应用，也不会截屏或上传图片。</string>
+    <string name="accessibility_summary">识别支付结果。文字不足时，可在本机截图识字</string>
+    <string name="accessibility_desc">自动记账和支付识屏开启时，拾记会在解锁状态下检查支持的支付、购物、出行和银行应用的页面文字。Android 11 及以上若文字不足，可能在本机临时截图识字，画面可能包含非支付内容。截图不保存、不上传。匹配的交易文字会留在账本中，启用云端 AI 后可能发送给你配置的服务。可在拾记设置中关闭识屏或单独关闭截图识字。</string>
 </resources>

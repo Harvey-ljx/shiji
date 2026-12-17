@@ -29,13 +29,30 @@ object CapturePipeline {
     }
 
     /** 供系统回调（通知 / 短信）使用：不阻塞主线程。 */
-    fun submit(raw: String, pkg: String?, source: Source, ts: Long = System.currentTimeMillis()) {
+    fun submit(
+        raw: String, pkg: String?, source: Source, ts: Long = System.currentTimeMillis(),
+        onComplete: (() -> Unit)? = null
+    ) {
+        enqueue(raw, pkg, source, ts, null, onComplete)
+    }
+
+    fun submitScreen(pkg: String, match: ScreenGate.Match, ocr: Boolean) {
+        enqueue(match.evidence, pkg, if (ocr) Source.OCR else Source.SCREEN, System.currentTimeMillis(), match)
+    }
+
+    private fun enqueue(
+        raw: String, pkg: String?, source: Source, ts: Long, match: ScreenGate.Match?,
+        onComplete: (() -> Unit)? = null
+    ) {
         worker.execute {
-            runCatching { handle(raw, pkg, source, ts) }
-                .onFailure { error ->
-                    Log.e("ShijiCapture", "capture failed source=$source pkg=$pkg", error)
-                    skip(raw, pkg, source, "识别处理失败：${error.javaClass.simpleName}")
-                }
+            try {
+                handle(raw, pkg, source, ts, match)
+            } catch (error: Exception) {
+                Log.e("ShijiCapture", "capture failed source=$source type=${error.javaClass.simpleName}")
+                skip(raw, pkg, source, "识别处理失败：${error.javaClass.simpleName}")
+            } finally {
+                onComplete?.invoke()
+            }
         }
     }
     private val recentHashes = LinkedHashMap<String, Long>()
@@ -54,7 +71,7 @@ object CapturePipeline {
                 at = System.currentTimeMillis(),
                 source = source.label,
                 pkg = pkg.orEmpty(),
-                text = raw.take(400),
+                text = if (source == Source.SHARE) raw.take(400) else "",
                 status = CaptureLog.STATUS_SKIPPED,
                 reason = reason
             )
@@ -62,46 +79,44 @@ object CapturePipeline {
         return Outcome(false, reason = reason)
     }
 
+    @Synchronized
     fun handle(
         raw: String,
         pkg: String?,
         source: Source,
-        ts: Long = System.currentTimeMillis()
+        ts: Long = System.currentTimeMillis(),
+        match: ScreenGate.Match? = null
     ): Outcome {
-        if (!Settings.autoCapture) return skip(raw, pkg, source, "自动记账已关闭")
-        if (raw.isBlank() || raw.length < 6) return skip(raw, pkg, source, "文本过短（不足 6 字）")
-        if (source == Source.SCREEN) {
-            if (!ScreenGate.looksLikePayment(raw, pkg))
-                return skip(raw, pkg, source, "屏幕内容缺少已完成交易及金额")
+        if (source != Source.SHARE && !Settings.autoCapture) return Outcome(false, reason = "自动记账已关闭")
+        if (source.isScreen && (!Settings.screenCapture || source == Source.OCR && !Settings.localOcr)) {
+            return Outcome(false, reason = "识屏已关闭")
         }
-
-        val key = source.name + "|" + (pkg ?: "") + "|" + raw
-        synchronized(recentHashes) {
-            val now = System.currentTimeMillis()
-            recentHashes.entries.removeAll { now - it.value > 120_000L }
-            val ttl = if (source == Source.SCREEN) 15_000L else 120_000L
-            if (recentHashes[key]?.let { now - it < ttl } == true) {
-                return skip(raw, pkg, source, "同一内容 ${ttl / 1000} 秒内重复出现")
+        if (TxParser.isSensitiveCode(raw)) return Outcome(false, reason = "已排除验证码")
+        if (raw.isBlank() || !source.isScreen && raw.length < 6) return skip(raw, pkg, source, "文本过短（不足 6 字）")
+        val parsed = if (source.isScreen) {
+            if (pkg == null || !ScreenGate.supports(pkg) || match == null || match.evidence != raw) {
+                return skip(raw, pkg, source, "未匹配交易结果区域")
             }
+            TxParser.parseScreen(match, pkg, ts)
+        } else {
+            // 等待确认的转账卡片和收款请求并不表示资金已入账。
+            if (Regex("""待确认收款|待对方收款|等待对方收款|收款请求|向你发起收款""").containsMatchIn(raw)) {
+                return skip(raw, pkg, source, "交易尚未确认")
+            }
+            TxParser.parse(raw, pkg, ts) ?: return skip(raw, pkg, source, notTxnReason(raw, pkg, source))
         }
-
-        val parsed = TxParser.parse(raw, pkg, ts) ?: run {
-            Log.d("ShijiCapture", "skip(not-txn) pkg=$pkg ts=$ts text=${raw.take(80)}")
-            return skip(raw, pkg, source, notTxnReason(raw, pkg, source))
+        val now = System.currentTimeMillis()
+        val key = if (source.isScreen) "screen|$pkg|${match?.scene}|${parsed.amountCents}|${parsed.merchant}"
+            else source.name + "|" + (pkg ?: "") + "|" + raw
+        recentHashes.entries.removeAll { now - it.value > 120_000L }
+        val ttl = if (source.isScreen) 15_000L else 120_000L
+        if (recentHashes[key]?.let { now - it < ttl } == true) {
+            return skip(raw, pkg, source, "同一内容 ${ttl / 1000} 秒内重复出现")
         }
-        synchronized(recentHashes) { recentHashes[key] = System.currentTimeMillis() }
-
-        // 识屏页面的文案会停留较久，去重窗口放宽到 5 分钟
-        val dedupeWindow = if (source == Source.SCREEN) 300_000L else 150_000L
-        // 跨渠道去重：同一笔钱在微信通知与银行短信里各出现一次。
-        // 但同渠道、相隔 20 秒以上的两笔同金额是真实场景（连买两杯咖啡），不能判重。
-        val sameChannelGap = 20_000L
-        Repo.findNearDuplicate(parsed.amountCents, parsed.ts, dedupeWindow)
-            ?.takeIf { dup ->
-                !(dup.channel == parsed.channel.name &&
-                    kotlin.math.abs(dup.ts - parsed.ts) > sameChannelGap)
-            }?.let {
-            Log.d("ShijiCapture", "skip(dup) amount=${parsed.amountCents} ts=${parsed.ts} dupId=${it.id} dupTs=${it.ts}")
+        val dedupeWindow = if (source.isScreen) 300_000L else 150_000L
+        Repo.findNearDuplicate(parsed.amountCents, parsed.ts, dedupeWindow) { previous ->
+            isDuplicate(previous, parsed, source)
+        }?.let {
             return skip(
                 raw, pkg, source,
                 "与已有记录重复：${Channel.of(it.channel).label} 里已有一笔 " +
@@ -109,26 +124,24 @@ object CapturePipeline {
             )
         }
 
-        val accountId = pickAccount(parsed.channel, raw)
-        var toAccountId: Long? = null
-        var type = parsed.type
-        if (type == TxType.REPAYMENT) {
-            val credit = Repo.accounts().firstOrNull { it.type.isCredit }
-            if (credit != null) toAccountId = credit.id
-            else type = TxType.EXPENSE
-        }
-        // 解析出的转账若没有对手账户，说明钱转给了外部主体，按支出记账才不会账实不符
-        if (type == TxType.TRANSFER && toAccountId == null) {
-            type = TxType.EXPENSE
-        }
+        val type = parsed.type
+        val repayment = type == TxType.REPAYMENT
+        val internalTransfer = type == TxType.TRANSFER
+        val accounts = Repo.accounts()
+        val accountId = if (repayment || internalTransfer) accounts.firstOrNull { !it.type.isCredit }?.id ?: 0L
+            else pickAccount(parsed.channel, raw)
+        val toAccountId = if (repayment) accounts.singleOrNull { it.type.isCredit }?.id else null
+        // 对外付款由解析器归类为支出。账户互转必须先明确转出和转入账户。
+        val reviewAccounts = internalTransfer || repayment && (toAccountId == null || accountId <= 0L)
 
         // 识屏文案噪声更多，降低置信度后再判断。
         val confidence = when {
-            source != Source.SCREEN -> parsed.confidence
+            !source.isScreen -> parsed.confidence
             else -> (parsed.confidence * 0.92f).coerceAtMost(0.9f)
         }
 
-        val needsAi = parsed.categoryKey == null ||
+        val reviewAmount = match?.needsReview == true
+        val pending = reviewAmount || reviewAccounts || parsed.categoryKey == null ||
             parsed.merchant.isBlank() ||
             confidence < Settings.aiThreshold
 
@@ -145,20 +158,23 @@ object CapturePipeline {
             source = source.name,
             rawText = raw.take(800),
             confidence = confidence,
-            status = if (needsAi) Txn.STATUS_PENDING else Txn.STATUS_BOOKED,
+            status = if (pending) Txn.STATUS_PENDING else Txn.STATUS_BOOKED,
             aiFilled = false
         )
         val id = Repo.insert(txn)
-        Log.d("ShijiCapture", "insert id=$id ${txn.type} ${txn.amountCents} ${txn.merchant} cat=${txn.categoryKey} conf=${txn.confidence} ts=${txn.ts}")
+        recentHashes[key] = now
         CaptureLog.record(
             CaptureLog.Entry(
                 at = System.currentTimeMillis(),
                 source = source.label,
                 pkg = pkg.orEmpty(),
                 text = raw.take(400),
-                status = if (needsAi) CaptureLog.STATUS_PENDING else CaptureLog.STATUS_BOOKED,
-                reason = if (needsAi) {
+                status = if (pending) CaptureLog.STATUS_PENDING else CaptureLog.STATUS_BOOKED,
+                reason = if (pending) {
                     when {
+                        internalTransfer -> "请先选择转出账户与转入账户"
+                        reviewAccounts -> "请先选择还款账户与信用账户"
+                        reviewAmount -> "金额缺少货币单位，请核对后入账"
                         parsed.categoryKey == null -> "缺分类，已进待确认"
                         parsed.merchant.isBlank() -> "缺商户，已进待确认"
                         else -> "置信度 ${(confidence * 100).toInt()}% 低于阈值 " +
@@ -177,19 +193,26 @@ object CapturePipeline {
         )
         Settings.touchCapture()
 
-        if (type == TxType.EXPENSE && parsed.merchant.isNotBlank() && isSubscription(raw)) {
-            Repo.upsertSubscription(parsed.merchant, parsed.amountCents, parsed.ts)
-        }
+        Notifier.postCapture(Repo.appContext, txn.copy(id = id))
+        if (pending && !reviewAmount && !reviewAccounts && Settings.aiReady) scope.launch { enrichWithAi(id, raw) }
+        return Outcome(true, id, if (pending) "已记录，待确认" else "已记账", pending)
+    }
 
-        if (needsAi && Settings.aiReady) {
-            val saved = txn.copy(id = id, status = Txn.STATUS_PENDING)
-            Notifier.postCapture(Repo.appContext, saved, pending = true)
-            scope.launch { enrichWithAi(id, raw) }
-        } else {
-            Notifier.postCapture(Repo.appContext, txn.copy(id = id), pending = false)
-        }
-
-        return Outcome(true, id, if (needsAi) "已记录，待确认" else "已记账", needsAi)
+    internal fun isDuplicate(previous: Txn, parsed: TxParser.Result, source: Source = Source.SCREEN): Boolean {
+        if (previous.amountCents != parsed.amountCents || previous.type != parsed.type) return false
+        val gap = kotlin.math.abs(previous.ts - parsed.ts)
+        val previousChannel = Channel.of(previous.channel)
+        val previousSource = Source.of(previous.source)
+        val wallets = setOf(Channel.WECHAT, Channel.ALIPAY, Channel.UNIONPAY)
+        // 两个平台的独立支付不能只按金额合并。允许商城与钱包对同一笔支付分别回传结果。
+        if (previousChannel != parsed.channel && previousChannel in wallets && parsed.channel in wallets) return false
+        if (previous.merchant.isNotBlank() && parsed.merchant.isNotBlank() &&
+            !previous.merchant.contains(parsed.merchant) && !parsed.merchant.contains(previous.merchant)) return false
+        if (previousSource == Source.MANUAL && previousChannel != parsed.channel) return false
+        // 银行短信常仅提供到分钟的时间，且可能在钱包结果之后才到达。
+        val bankRelay = previousSource == Source.SMS || source == Source.SMS ||
+            (previousChannel != parsed.channel && (previousChannel == Channel.BANK || parsed.channel == Channel.BANK))
+        return gap <= if (bankRelay && previousSource != source) 90_000L else 20_000L
     }
 
     /**
@@ -214,9 +237,6 @@ object CapturePipeline {
         }
     }
 
-    private fun isSubscription(text: String): Boolean =
-        Regex("""自动续费|连续包月|订阅|会员|续费|包年""").containsMatchIn(text)
-
     private fun pickAccount(channel: Channel, text: String): Long {
         val accounts = Repo.accounts()
         fun byType(t: AccType) = accounts.firstOrNull { it.type == t }?.id
@@ -235,7 +255,8 @@ object CapturePipeline {
 
     /** 仅补全「缺失项」，不覆盖规则引擎已确定的金额。 */
     private suspend fun enrichWithAi(id: Long, raw: String) {
-        val t = Repo.txn(id) ?: return
+        val t = Repo.txn(id)?.takeIf { it.status == Txn.STATUS_PENDING } ?: return
+        if (!Settings.autoCapture && t.source != Source.SHARE.name) return
         val ai = AiClassifier.enrich(raw) ?: run {
             Store.bump()
             return
@@ -253,9 +274,9 @@ object CapturePipeline {
                 (t.categoryKey != "other" && t.categoryKey != "other_in" || ai.categoryKey != null))
                 Txn.STATUS_BOOKED else Txn.STATUS_PENDING
         )
-        Repo.update(merged)
+        if (!Repo.applyAi(t, merged)) return
         if (merged.status == Txn.STATUS_BOOKED) {
-            Notifier.postCapture(Repo.appContext, merged, pending = false)
+            Notifier.postCapture(Repo.appContext, merged)
         }
     }
 }

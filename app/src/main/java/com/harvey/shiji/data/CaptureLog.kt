@@ -51,7 +51,7 @@ object CaptureLog {
 
     /** 记录一次捕获尝试。status 用本类的三个常量。 */
     fun record(entry: Entry) {
-        val dedupeKey = entry.pkg + "|" + entry.status + "|" + entry.text.take(80)
+        val dedupeKey = listOf(entry.pkg, entry.source, entry.status, entry.reason, entry.text.take(80)).joinToString("|")
         synchronized(lock) {
             val now = System.currentTimeMillis()
             recentKeys.entries.removeAll { now - it.value > DEDUPE_MS }

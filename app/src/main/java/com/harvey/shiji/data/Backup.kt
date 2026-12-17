@@ -9,7 +9,7 @@ import org.json.JSONObject
  */
 object Backup {
 
-    const val FORMAT = 1
+    const val FORMAT = 2
 
     data class Summary(
         val format: Int,
@@ -27,7 +27,7 @@ object Backup {
         val skipped: Int
     )
 
-    fun exportJson(): String {
+    fun exportJson(): String = Repo.inTransaction {
         val root = JSONObject()
         root.put("format", FORMAT)
         root.put("exportedAt", System.currentTimeMillis())
@@ -69,6 +69,7 @@ object Backup {
                     .put("status", t.status)
                     .put("aiFilled", t.aiFilled)
                     .put("externalId", t.externalId ?: JSONObject.NULL)
+                    .put("history", JSONArray(Repo.history(t.id).map { it.toJson() }))
             )
         }
         root.put("txns", txns)
@@ -88,12 +89,67 @@ object Backup {
             )
         }
         root.put("subs", subs)
-        return root.toString()
+        root.toString()
+    }
+
+    /** 在覆盖任何表之前校验结构、引用和留痕，拒绝截断或误选的文件。 */
+    private fun validated(json: String): JSONObject {
+        val root = JSONObject(json)
+        val format = root.getInt("format")
+        require(format in 1..FORMAT) { "备份文件版本不支持" }
+        if (root.has("budgetCents")) require(root.getLong("budgetCents") >= 0L) { "预算金额无效" }
+        if (root.has("budgetOn")) root.getBoolean("budgetOn")
+        val accounts = root.getJSONArray("accounts")
+        val txns = root.getJSONArray("txns")
+        val subs = root.getJSONArray("subs")
+        val ids = mutableSetOf<Long>()
+        var hasActive = false
+        for (i in 0 until accounts.length()) {
+            val account = accounts.getJSONObject(i)
+            val id = account.getLong("id")
+            require(id > 0L && ids.add(id) && account.getString("name").isNotBlank()) { "账户信息无效" }
+            AccType.valueOf(account.getString("type"))
+            if (!account.optBoolean("archived")) hasActive = true
+        }
+        require(hasActive) { "备份没有可用账户" }
+        val keys = mutableSetOf<String>()
+        for (i in 0 until txns.length()) {
+            val txn = txns.getJSONObject(i)
+            val amount = txn.getLong("amount")
+            val status = txn.getString("status")
+            val type = TxType.valueOf(txn.getString("type"))
+            require((amount > 0 || type == TxType.ADJUST) && txn.getLong("ts") > 0L &&
+                status in setOf(Txn.STATUS_BOOKED, Txn.STATUS_PENDING, Txn.STATUS_IGNORED, Txn.STATUS_DELETED) &&
+                txn.optDouble("confidence", 1.0) in 0.0..1.0) { "账单数据无效" }
+            require(txn.getLong("account") in ids || txn.getLong("account") == 0L) { "账单引用了缺失的账户" }
+            if (!txn.isNull("toAccount")) require(txn.getLong("toAccount") in ids || txn.getLong("toAccount") == 0L) {
+                "账单的转入账户不存在"
+            }
+            if (format >= 2) {
+                val entries = txn.getJSONArray("history")
+                require(entries.length() > 0) { "备份缺少账单留痕" }
+                for (j in 0 until entries.length()) {
+                    val event = TxnHistory.fromJson(entries.getJSONObject(j))
+                    require(event.key.isNotBlank() && keys.add(event.key)) { "重复的留痕标识" }
+                    if (j == entries.length() - 1) {
+                        require(event.snapshot.getLong("amount") == amount &&
+                            event.snapshot.getString("status") == status &&
+                            event.snapshot.getString("type") == type.name) { "账单与最后一条留痕不一致" }
+                    }
+                }
+            }
+        }
+        for (i in 0 until subs.length()) {
+            val sub = subs.getJSONObject(i)
+            require(sub.optLong("account") == 0L || sub.optLong("account") in ids) { "订阅引用了缺失的账户" }
+            require(sub.getString("name").isNotBlank() && sub.getLong("amount") >= 0 &&
+                sub.optInt("cycleDays", 30) > 0) { "订阅内容无效" }
+        }
+        return root
     }
 
     fun peek(json: String): Summary? {
-        val o = runCatching { JSONObject(json) }.getOrNull() ?: return null
-        if (o.optInt("format", 0) != FORMAT) return null
+        val o = runCatching { validated(json) }.getOrNull() ?: return null
         return Summary(
             format = o.optInt("format"),
             exportedAt = o.optLong("exportedAt"),
@@ -105,22 +161,24 @@ object Backup {
     }
 
     fun restore(json: String, replace: Boolean): Result {
-        val o = JSONObject(json)
-        require(o.optInt("format", 0) == FORMAT) { "备份文件版本不支持" }
-
-        val accArr = o.optJSONArray("accounts") ?: JSONArray()
-        val txnArr = o.optJSONArray("txns") ?: JSONArray()
-        val subArr = o.optJSONArray("subs") ?: JSONArray()
-
-        return Repo.inTransaction { restoreValidated(o, accArr, txnArr, subArr, replace) }
+        val o = validated(json)
+        val result = Repo.inTransaction {
+            restoreValidated(o.getJSONArray("accounts"), o.getJSONArray("txns"), o.getJSONArray("subs"), replace)
+        }
+        if (replace && o.has("budgetCents")) {
+            Settings.updateBudget(o.getLong("budgetCents"), o.optBoolean("budgetOn", true))
+        }
+        Store.bump()
+        return result
     }
 
     private fun restoreValidated(
-        o: JSONObject, accArr: JSONArray, txnArr: JSONArray, subArr: JSONArray, replace: Boolean
+        accArr: JSONArray, txnArr: JSONArray, subArr: JSONArray, replace: Boolean
     ): Result {
         if (replace) Repo.wipeAllForRestore()
         val existing = Repo.accounts(includeArchived = true)
-        val idMap = HashMap<Long, Long>()
+        // 0 表示未指定账户。保留它，避免导入时把未绑定的订阅或待确认记录指向首个账户。
+        val idMap = hashMapOf(0L to 0L)
         var accCount = 0
 
         for (i in 0 until accArr.length()) {
@@ -155,7 +213,15 @@ object Backup {
             val ts = t.optLong("ts")
             val amount = t.optLong("amount")
             val merchant = t.optString("merchant")
-            if (!replace && Repo.existsSimilar(ts, amount, merchant)) {
+            val status = t.optString("status", Txn.STATUS_BOOKED)
+            val history = t.optJSONArray("history")?.let { array ->
+                List(array.length()) { TxnHistory.fromJson(array.getJSONObject(it)) }
+            }.orEmpty()
+            // 新流水有稳定的事件标识，金额、时间和商户相同也可能是两笔独立交易。
+            val legacy = history.firstOrNull()?.action != TxnAction.CREATED
+            if (!replace && (history.any { Repo.hasHistoryKey(it.key) } ||
+                    (legacy && status != Txn.STATUS_DELETED && Repo.existsSimilar(ts, amount, merchant,
+                        t.getString("type"), t.optString("channel", Channel.OTHER.name))))) {
                 skipped++
                 continue
             }
@@ -175,10 +241,10 @@ object Backup {
                     source = t.optString("source", Source.IMPORT.name),
                     rawText = t.optString("raw"),
                     confidence = t.optDouble("confidence", 1.0).toFloat(),
-                    status = t.optString("status", Txn.STATUS_BOOKED),
+                    status = status,
                     aiFilled = t.optBoolean("aiFilled", false),
                     externalId = if (t.isNull("externalId")) null else t.optString("externalId")
-                )
+                ), history
             )
             txnCount++
         }
@@ -204,9 +270,6 @@ object Backup {
             subCount++
         }
 
-        val budget = o.optLong("budgetCents", 0L)
-        if (budget > 0) Settings.updateBudget(budget)
-        Store.bump()
         return Result(accounts = accCount, txns = txnCount, subs = subCount, skipped = skipped)
     }
 }

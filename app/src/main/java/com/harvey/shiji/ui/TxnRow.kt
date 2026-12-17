@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,16 +39,17 @@ fun TxnRow(
     onClick: () -> Unit,
     showTime: Boolean = true
 ) {
-    val cat = Cats.byKey(txn.categoryKey)
-    val isTransfer = txn.type == TxType.TRANSFER || txn.type == TxType.REPAYMENT
-    val title = when {
-        isTransfer -> if (txn.merchant.isNotBlank()) txn.merchant else "账户互转"
-        txn.merchant.isNotBlank() -> txn.merchant
-        else -> cat.name
-    }
+    val movement = txn.movementLabel
+    val isTransfer = movement != null
+    val category = Cats.byKey(txn.categoryKey)
+    val cat = if (isTransfer) category.copy(
+        glyph = if (txn.type == TxType.REPAYMENT) "还" else "转",
+        color = 0xFF437A83
+    ) else category
+    val title = movement ?: txn.merchant.ifBlank { cat.name }
     val sub = buildString {
         if (isTransfer) {
-            append(if (txn.toAccountId != null) "账户互转" else "转出")
+            append(txn.merchant.ifBlank { txn.note.ifBlank { "不计收支" } })
             if (showTime) append(" · ").append(Fmt.time(txn.ts))
         } else {
             append(cat.name)
@@ -116,9 +118,11 @@ fun TxnRow(
                 Spacer(Modifier.size(3.dp))
                 Text(
                     accountLabel,
+                    modifier = Modifier.widthIn(max = 150.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = Shiji.colors.ink3,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
