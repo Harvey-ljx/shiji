@@ -16,8 +16,6 @@ Android 8.0+　·　Kotlin / Jetpack Compose　·　SQLite　·　[源码公开�
 | :---: | :---: | :---: | :---: |
 | ![显示预算、今日收支和待确认入口的首页](docs/images/home.png) | ![区分还款、互转与待确认的明细](docs/images/records.png) | ![收入构成与每日趋势](docs/images/stats.png) | ![现金、储蓄卡和信用账户余额](docs/images/assets.png) |
 
-以上截图来自 Android 模拟器，使用虚构账本。全新安装只有一个零余额的默认账户，没有演示流水、订阅或预设预算。
-
 > **想直接用拾记？** 进入 [Releases](https://github.com/Harvey-ljx/shiji/releases)，选择带 `universal.apk` 的文件。`Source code` 是开发用源码。手动记账可以直接使用，无需账号、云端 AI 或 Shizuku。
 
 ## 快速上手
